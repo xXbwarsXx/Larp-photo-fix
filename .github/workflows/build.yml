@@ -1,12 +1,11 @@
-name: Build LARP Photo Studio patch
+name: Build LMB 0.9.1 Photo Studio runtime
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - "larp-more-better-0.9.1-source.zip"
-      - "LMB-0.9.1-PhotoStudio-Port.zip"
       - ".github/workflows/build.yml"
+      - ".github/patches/photo-studio.patch.zip.b64"
 
 permissions:
   contents: read
@@ -16,40 +15,48 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
-      - name: Check out repository
+      - name: Check out patch repository
         uses: actions/checkout@v4
 
-      - name: Verify input archives
+      - name: Check out official LMB 0.9.1 source
+        uses: actions/checkout@v4
+        with:
+          repository: larp-more-better/larp-more-better
+          ref: v0.9.1
+          path: source
+          fetch-depth: 1
+
+      - name: Decode and apply Photo Studio patch
         shell: pwsh
         run: |
-          $required = @(
-            "larp-more-better-0.9.1-source.zip",
-            "LMB-0.9.1-PhotoStudio-Port.zip"
-          )
-          foreach ($file in $required) {
-            if (-not (Test-Path $file)) {
-              throw "Missing input archive: $file. Upload both ZIP files to the repository root."
-            }
+          $ErrorActionPreference = 'Stop'
+          $encoded = (Get-Content -LiteralPath ".github/patches/photo-studio.patch.zip.b64" -Raw).Trim()
+          $zipBytes = [Convert]::FromBase64String($encoded)
+          $zipPath = Join-Path $env:RUNNER_TEMP "photo-studio-patch.zip"
+          [System.IO.File]::WriteAllBytes($zipPath, $zipBytes)
+
+          $patchDir = Join-Path $env:RUNNER_TEMP "photo-studio-patch"
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $patchDir -Force
+          $patchFile = Join-Path $patchDir "photo-studio.patch"
+          if (-not (Test-Path -LiteralPath $patchFile)) {
+            throw "The decoded patch archive does not contain photo-studio.patch."
           }
 
-      - name: Extract LARP source and patch
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path source, patch | Out-Null
-          Expand-Archive -LiteralPath "larp-more-better-0.9.1-source.zip" -DestinationPath source
-          Expand-Archive -LiteralPath "LMB-0.9.1-PhotoStudio-Port.zip" -DestinationPath patch
-          $sourceRoot = Join-Path $PWD "source/larp-more-better-0.9.1"
-          if (-not (Test-Path (Join-Path $sourceRoot "Cargo.toml"))) {
-            throw "Could not locate Cargo.toml in the extracted source archive."
+          git -C source apply --check "$patchFile"
+          if ($LASTEXITCODE -ne 0) {
+            throw "The patch does not apply cleanly to the official v0.9.1 source."
           }
-          $overlay = Join-Path $PWD "patch/LMB-0.9.1-PhotoStudio-Port/overlay"
-          if (-not (Test-Path $overlay)) {
-            throw "Patch overlay folder not found."
+          git -C source apply "$patchFile"
+          if ($LASTEXITCODE -ne 0) {
+            throw "git apply failed."
           }
-          Copy-Item -Path (Join-Path $overlay "*") -Destination $sourceRoot -Recurse -Force
-          "LARP_SOURCE=$sourceRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Install Rust toolchain
+          $sourceCommit = git -C source rev-parse HEAD
+          "LMB_SOURCE_COMMIT=$sourceCommit" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "LARP_SOURCE=$((Resolve-Path source).Path)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Patched official source commit: $sourceCommit"
+
+      - name: Install Rust 1.98.1
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.98.1
@@ -59,25 +66,55 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            source/larp-more-better-0.9.1 -> target
+            source -> target
 
-      - name: Build patched runtime
+      - name: Build patched runtime DLL
         shell: pwsh
         run: |
-          Set-Location $env:LARP_SOURCE
-          cargo build --profile dist --locked --target x86_64-pc-windows-msvc -p larp
-          $dll = Join-Path $PWD "target/x86_64-pc-windows-msvc/dist/larp_runtime.dll"
-          if (-not (Test-Path $dll)) {
-            Get-ChildItem -Path "target/x86_64-pc-windows-msvc/dist" -ErrorAction SilentlyContinue
-            throw "Build finished but larp_runtime.dll was not found at the expected path."
-          }
-          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE/output" | Out-Null
-          Copy-Item $dll "$env:GITHUB_WORKSPACE/output/larp_runtime.dll"
+          $ErrorActionPreference = 'Stop'
+          $emptyShaders = Join-Path $env:RUNNER_TEMP "larp-empty-shaders"
+          New-Item -ItemType Directory -Force -Path $emptyShaders | Out-Null
 
-      - name: Upload patched runtime
+          # The installed 0.9.1 release already contains its matching shader files.
+          # This patch changes only runtime code, so do not rebuild unrelated HLSL assets.
+          $env:LARP_SHADERS_DIR = $emptyShaders
+          $env:RUSTFLAGS = "-C target-cpu=x86-64-v3"
+          $env:LARP_DXC_JOBS = "4"
+
+          Set-Location $env:LARP_SOURCE
+          rustc --version
+          cargo --version
+          cargo build --profile dist --locked --target x86_64-pc-windows-msvc -p larp --lib
+          if ($LASTEXITCODE -ne 0) {
+            throw "Cargo build failed with exit code $LASTEXITCODE."
+          }
+
+          $dll = Join-Path $PWD "target/x86_64-pc-windows-msvc/dist/larp_runtime.dll"
+          if (-not (Test-Path -LiteralPath $dll)) {
+            throw "Build finished but the expected DLL was not found: $dll"
+          }
+
+          $output = Join-Path $env:GITHUB_WORKSPACE "output"
+          New-Item -ItemType Directory -Force -Path $output | Out-Null
+          Copy-Item -LiteralPath $dll -Destination (Join-Path $output "larp_runtime.dll") -Force
+
+          $hash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item -LiteralPath $dll).Length
+          @(
+            "LARP More Better: 0.9.1"
+            "Source tag: v0.9.1"
+            "Source commit: $env:LMB_SOURCE_COMMIT"
+            "Target: x86_64-pc-windows-msvc"
+            "Profile: dist (x86-64-v3)"
+            "Runtime: larp_runtime.dll"
+            "SHA-256: $hash"
+            "Size: $size bytes"
+          ) | Set-Content -LiteralPath (Join-Path $output "build-info.txt") -Encoding utf8
+
+      - name: Upload patched runtime artifact
         uses: actions/upload-artifact@v4
         with:
           name: LMB-0.9.1-PhotoStudio-runtime
-          path: output/larp_runtime.dll
+          path: output/*
           if-no-files-found: error
           retention-days: 14
