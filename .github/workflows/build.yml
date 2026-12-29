@@ -1,0 +1,83 @@
+name: Build LARP Photo Studio patch
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "larp-more-better-0.9.1-source.zip"
+      - "LMB-0.9.1-PhotoStudio-Port.zip"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Verify input archives
+        shell: pwsh
+        run: |
+          $required = @(
+            "larp-more-better-0.9.1-source.zip",
+            "LMB-0.9.1-PhotoStudio-Port.zip"
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path $file)) {
+              throw "Missing input archive: $file. Upload both ZIP files to the repository root."
+            }
+          }
+
+      - name: Extract LARP source and patch
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path source, patch | Out-Null
+          Expand-Archive -LiteralPath "larp-more-better-0.9.1-source.zip" -DestinationPath source
+          Expand-Archive -LiteralPath "LMB-0.9.1-PhotoStudio-Port.zip" -DestinationPath patch
+          $sourceRoot = Join-Path $PWD "source/larp-more-better-0.9.1"
+          if (-not (Test-Path (Join-Path $sourceRoot "Cargo.toml"))) {
+            throw "Could not locate Cargo.toml in the extracted source archive."
+          }
+          $overlay = Join-Path $PWD "patch/LMB-0.9.1-PhotoStudio-Port/overlay"
+          if (-not (Test-Path $overlay)) {
+            throw "Patch overlay folder not found."
+          }
+          Copy-Item -Path (Join-Path $overlay "*") -Destination $sourceRoot -Recurse -Force
+          "LARP_SOURCE=$sourceRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            source/larp-more-better-0.9.1 -> target
+
+      - name: Build patched runtime
+        shell: pwsh
+        run: |
+          Set-Location $env:LARP_SOURCE
+          cargo build --profile dist --locked --target x86_64-pc-windows-msvc -p larp
+          $dll = Join-Path $PWD "target/x86_64-pc-windows-msvc/dist/larp_runtime.dll"
+          if (-not (Test-Path $dll)) {
+            Get-ChildItem -Path "target/x86_64-pc-windows-msvc/dist" -ErrorAction SilentlyContinue
+            throw "Build finished but larp_runtime.dll was not found at the expected path."
+          }
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE/output" | Out-Null
+          Copy-Item $dll "$env:GITHUB_WORKSPACE/output/larp_runtime.dll"
+
+      - name: Upload patched runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: LMB-0.9.1-PhotoStudio-runtime
+          path: output/larp_runtime.dll
+          if-no-files-found: error
+          retention-days: 14
