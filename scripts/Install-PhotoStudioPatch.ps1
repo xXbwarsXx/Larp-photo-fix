@@ -89,7 +89,7 @@ try {
     $runtimeEntry.sha256 = $newHash
     $runtimeEntry.size = $newSize
     $json = $manifest | ConvertTo-Json -Depth 100
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
     [System.IO.File]::WriteAllText($manifestTemp, $json + [Environment]::NewLine, $utf8NoBom)
     Move-Item -LiteralPath $manifestTemp -Destination $manifestPath -Force
 }
