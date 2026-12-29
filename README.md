@@ -23,27 +23,28 @@ The workflow:
 - verifies and applies the Photo Studio patch;
 - installs Rust 1.98.1 on the disposable Windows runner;
 - builds only the `larp_runtime.dll` library with the release `dist` profile and x86-64-v3 target;
-- publishes `larp_runtime.dll` and `build-info.txt` as **LMB-0.9.1-PhotoStudio-runtime**.
+- publishes the DLL, build metadata, and safe install/rollback scripts as **LMB-0.9.1-PhotoStudio-runtime**.
 
-It deliberately skips rebuilding shader assets: the existing 0.9.1 installation already has its matching shader files, and this patch changes runtime code only.
+It deliberately skips rebuilding shader assets: the existing 0.9.1 installation already has its matching shader files, and this patch changes runtime code only. The hosted runner uses LMB's supported pure-Rust `opus-pure` fallback because the optional native Opus build fails to resolve a vendored SSE header. This affects the optional Opus audio-decoder backend, not the Photo Studio capture implementation.
 
 ## Installing the artifact
 
-After a successful build, download and extract the artifact ZIP. Download these two scripts from `scripts/` in this repository:
-
+After a successful build, download and extract the artifact ZIP. It contains:
+- `larp_runtime.dll`
+- `build-info.txt`
 - `Install-PhotoStudioPatch.ps1`
 - `Restore-PhotoStudioPatch.ps1`
 
-Close GTA 6 and the LARP launcher, then run from PowerShell (replace the paths):
+Close GTA 6 and the LARP launcher, open PowerShell in the extracted artifact folder, then run (replace the installation path):
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
-.\Install-PhotoStudioPatch.ps1 -InstallPath 'D:\Games\LarpMoreBetter-0.9.1' -ArtifactPath 'D:\Downloads\LMB-0.9.1-PhotoStudio-runtime'
+.\Install-PhotoStudioPatch.ps1 -InstallPath 'D:\Games\LarpMoreBetter-0.9.1' -ArtifactPath (Get-Location).Path
 ```
 
 The installer checks the LMB version, verifies the artifact against its SHA-256 and size metadata, checks the currently installed DLL against its manifest entry, creates timestamped backups, replaces only `tools/larp_runtime.dll`, and updates that DLL's SHA-256 and size in `release-manifest.json`. It does not replace the launcher, HAL, shader files, or other components.
 
-To roll back, close the game and launcher and run:
+To roll back, close the game and launcher and run from the same extracted folder:
 
 ```powershell
 .\Restore-PhotoStudioPatch.ps1 -InstallPath 'D:\Games\LarpMoreBetter-0.9.1'
