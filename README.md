@@ -29,6 +29,24 @@ It deliberately skips rebuilding shader assets: the existing 0.9.1 installation 
 
 ## Installing the artifact
 
-Do not install an artifact unless the GitHub Actions run completed successfully. Close the game and LARP first. Back up the existing `tools/larp_runtime.dll` and `release-manifest.json` before replacing anything. The release manifest must be updated with the new DLL's SHA-256 and size; simply copying the DLL may fail the launcher's integrity check.
+After a successful build, download and extract the artifact ZIP. Download these two scripts from `scripts/` in this repository:
+
+- `Install-PhotoStudioPatch.ps1`
+- `Restore-PhotoStudioPatch.ps1`
+
+Close GTA 6 and the LARP launcher, then run from PowerShell (replace the paths):
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\Install-PhotoStudioPatch.ps1 -InstallPath 'D:\Games\LarpMoreBetter-0.9.1' -ArtifactPath 'D:\Downloads\LMB-0.9.1-PhotoStudio-runtime'
+```
+
+The installer checks the LMB version, verifies the artifact against its SHA-256 and size metadata, checks the currently installed DLL against its manifest entry, creates timestamped backups, replaces only `tools/larp_runtime.dll`, and updates that DLL's SHA-256 and size in `release-manifest.json`. It does not replace the launcher, HAL, shader files, or other components.
+
+To roll back, close the game and launcher and run:
+
+```powershell
+.\Restore-PhotoStudioPatch.ps1 -InstallPath 'D:\Games\LarpMoreBetter-0.9.1'
+```
 
 A successful compilation confirms that the code builds, not that Photo Studio has been verified in-game. Keep the backup until a screenshot has been successfully saved and checked.
