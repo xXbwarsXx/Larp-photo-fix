@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/workflows/build.yml"
       - ".github/patches/photo-studio.patch.zip.b64"
+      - "scripts/**"
 
 permissions:
   contents: read
@@ -51,6 +52,24 @@ jobs:
             throw "git apply failed."
           }
 
+          # This runner's clang-cl cannot resolve one vendored Opus SSE header.
+          # LMB already includes opus-pure as a supported fallback; disable only
+          # the optional native Opus build for this CI artifact.
+          $opusBuild = Join-Path $PWD "source/crates/larp-hle/build.rs"
+          $opusText = [System.IO.File]::ReadAllText($opusBuild)
+          $needle = '    println!("cargo:rerun-if-changed=build.rs");'
+          $insert = $needle + [Environment]::NewLine +
+            '    println!("cargo:rerun-if-env-changed=LARP_DISABLE_NATIVE_OPUS");' + [Environment]::NewLine +
+            '    if std::env::var_os("LARP_DISABLE_NATIVE_OPUS").is_some() {' + [Environment]::NewLine +
+            '        println!("cargo:warning=Using the supported pure-Rust opus-pure fallback for this CI build.");' + [Environment]::NewLine +
+            '        return;' + [Environment]::NewLine +
+            '    }'
+          if (-not $opusText.Contains($needle)) {
+            throw "Could not locate the expected larp-hle build.rs insertion point."
+          }
+          $opusText = $opusText.Replace($needle, $insert)
+          [System.IO.File]::WriteAllText($opusBuild, $opusText, [System.Text.UTF8Encoding]::new($false))
+
           $sourceCommit = git -C source rev-parse HEAD
           "LMB_SOURCE_COMMIT=$sourceCommit" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "LARP_SOURCE=$((Resolve-Path source).Path)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -78,6 +97,7 @@ jobs:
           # The installed 0.9.1 release already contains its matching shader files.
           # This patch changes only runtime code, so do not rebuild unrelated HLSL assets.
           $env:LARP_SHADERS_DIR = $emptyShaders
+          $env:LARP_DISABLE_NATIVE_OPUS = "1"
           $env:RUSTFLAGS = "-C target-cpu=x86-64-v3"
           $env:LARP_DXC_JOBS = "4"
 
@@ -97,6 +117,8 @@ jobs:
           $output = Join-Path $env:GITHUB_WORKSPACE "output"
           New-Item -ItemType Directory -Force -Path $output | Out-Null
           Copy-Item -LiteralPath $dll -Destination (Join-Path $output "larp_runtime.dll") -Force
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "scripts/Install-PhotoStudioPatch.ps1") -Destination $output -Force
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "scripts/Restore-PhotoStudioPatch.ps1") -Destination $output -Force
 
           $hash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
           $size = (Get-Item -LiteralPath $dll).Length
@@ -106,6 +128,7 @@ jobs:
             "Source commit: $env:LMB_SOURCE_COMMIT"
             "Target: x86_64-pc-windows-msvc"
             "Profile: dist (x86-64-v3)"
+            "Opus backend: pure-Rust fallback (native Opus skipped in CI)"
             "Runtime: larp_runtime.dll"
             "SHA-256: $hash"
             "Size: $size bytes"
